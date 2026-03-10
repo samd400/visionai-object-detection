@@ -1,0 +1,150 @@
+{% extends "base.html" %}
+{% block title %}VisionAI – Settings{% endblock %}
+
+{% block content %}
+<div class="hero-strip">
+  <div class="hero-text">
+    <h1><i class="fas fa-sliders"></i> Settings</h1>
+    <p>Configure detection parameters and camera options</p>
+  </div>
+</div>
+
+<div class="settings-grid">
+
+  <!-- Detection -->
+  <div class="card settings-card">
+    <div class="card-header"><i class="fas fa-crosshairs"></i> Detection</div>
+    <div class="settings-body">
+
+      <div class="setting-row">
+        <label>Confidence Threshold</label>
+        <div class="setting-ctrl">
+          <input type="range" id="sConf" min="1" max="99" value="{{ (runtime.confidence * 100)|int }}"
+                 oninput="document.getElementById('sConfVal').textContent=this.value+'%'" />
+          <span class="slider-val" id="sConfVal">{{ (runtime.confidence * 100)|int }}%</span>
+        </div>
+        <p class="hint-text">Minimum confidence score for a detection to be shown.</p>
+      </div>
+
+      <div class="setting-row">
+        <label>Image Size (px)</label>
+        <select id="sImgsz" class="select-input">
+          {% for sz in [320, 416, 480, 640, 768, 1024] %}
+          <option value="{{ sz }}" {% if sz == runtime.imgsz %}selected{% endif %}>{{ sz }}</option>
+          {% endfor %}
+        </select>
+        <p class="hint-text">Larger = more accurate but slower. Recommended: 640.</p>
+      </div>
+
+      <div class="setting-row">
+        <label>Object Tracking</label>
+        <label class="toggle-switch">
+          <input type="checkbox" id="sTracking" {% if runtime.tracking %}checked{% endif %} />
+          <span class="toggle-slider"></span>
+        </label>
+        <p class="hint-text">Assign persistent IDs to tracked objects across frames.</p>
+      </div>
+
+      <div class="setting-row">
+        <label>Heatmap Overlay</label>
+        <label class="toggle-switch">
+          <input type="checkbox" id="sHeatmap" {% if runtime.show_heatmap %}checked{% endif %} />
+          <span class="toggle-slider"></span>
+        </label>
+        <p class="hint-text">Overlay cumulative detection heatmap on the video feed.</p>
+      </div>
+
+      <button class="btn btn-success mt-16" onclick="applyDetectionSettings()">
+        <i class="fas fa-check"></i> Apply
+      </button>
+    </div>
+  </div>
+
+  <!-- Camera -->
+  <div class="card settings-card">
+    <div class="card-header"><i class="fas fa-camera"></i> Camera</div>
+    <div class="settings-body">
+      <div class="setting-row">
+        <label>Camera Index</label>
+        <input type="number" id="sCamIdx" class="text-input" min="0" max="10" value="{{ config.CAMERA_INDEX }}" />
+        <p class="hint-text">0 = default webcam, 1 = second camera, etc.</p>
+      </div>
+      <p class="hint-text warning">
+        <i class="fas fa-triangle-exclamation"></i>
+        Camera settings require an application restart to take effect.
+        Edit <code>config.py</code> or set environment variables.
+      </p>
+    </div>
+  </div>
+
+  <!-- About -->
+  <div class="card settings-card">
+    <div class="card-header"><i class="fas fa-circle-info"></i> About</div>
+    <div class="settings-body about-body">
+      <div class="about-item"><span>App</span><span>{{ config.APP_NAME }} v{{ config.VERSION }}</span></div>
+      <div class="about-item"><span>Model</span><span>{{ config.MODEL_PATH }}</span></div>
+      <div class="about-item"><span>Camera</span><span>Index {{ config.CAMERA_INDEX }}</span></div>
+      <div class="about-item"><span>Resolution</span><span>{{ config.CAMERA_WIDTH }}×{{ config.CAMERA_HEIGHT }}</span></div>
+      <div class="about-item"><span>Framework</span><span>Flask + OpenCV</span></div>
+      <div class="about-item"><span>AI Model</span><span>YOLOv8 (Ultralytics)</span></div>
+    </div>
+  </div>
+
+  <!-- Actions -->
+  <div class="card settings-card">
+    <div class="card-header"><i class="fas fa-wrench"></i> Actions</div>
+    <div class="settings-body">
+      <button class="btn btn-secondary mb-8" onclick="resetHeatmap()">
+        <i class="fas fa-fire-flame-curved"></i> Reset Heatmap
+      </button>
+      <button class="btn btn-danger mb-8" onclick="clearHistory()">
+        <i class="fas fa-trash"></i> Clear Detection Log
+      </button>
+      <a href="/api/export/csv" class="btn btn-info mb-8">
+        <i class="fas fa-file-csv"></i> Export All Detections (CSV)
+      </a>
+    </div>
+  </div>
+
+</div>
+
+<div class="toast" id="toast"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function applyDetectionSettings() {
+  const payload = {
+    confidence: document.getElementById('sConf').value / 100,
+    imgsz:      +document.getElementById('sImgsz').value,
+    tracking:   document.getElementById('sTracking').checked,
+    show_heatmap: document.getElementById('sHeatmap').checked,
+  };
+  const r = await fetch('/api/config', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(payload)
+  });
+  if (r.ok) showToast('✅ Settings applied');
+  else showToast('❌ Error applying settings');
+}
+
+async function resetHeatmap() {
+  await fetch('/api/reset_heatmap', {method:'POST'});
+  showToast('🔥 Heatmap reset');
+}
+
+async function clearHistory() {
+  if (!confirm('Clear all detection history?')) return;
+  await fetch('/api/clear_log', {method:'POST'});
+  showToast('🗑 Log cleared');
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 3000);
+}
+</script>
+{% endblock %}

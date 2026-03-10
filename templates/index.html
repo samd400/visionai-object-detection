@@ -1,0 +1,319 @@
+{% extends "base.html" %}
+
+{% block title %}VisionAI – Live Feed{% endblock %}
+
+{% block content %}
+
+<!-- ===== HERO STRIP ===== -->
+<div class="hero-strip">
+  <div class="hero-text">
+    <h1><i class="fas fa-satellite-dish"></i> Live Detection Feed</h1>
+    <p>Real-time AI-powered object detection using YOLOv8</p>
+  </div>
+  <div class="hero-stats" id="heroStats">
+    <div class="stat-pill"><i class="fas fa-film"></i> <span id="hFrames">0</span> frames</div>
+    <div class="stat-pill"><i class="fas fa-crosshairs"></i> <span id="hTotal">0</span> objects total</div>
+    <div class="stat-pill"><i class="fas fa-stopwatch"></i> <span id="hUptime">0s</span></div>
+  </div>
+</div>
+
+<!-- ===== MAIN GRID ===== -->
+<div class="dashboard-grid">
+
+  <!-- ── VIDEO PANEL ── -->
+  <section class="card video-card">
+    <div class="card-header">
+      <span><i class="fas fa-camera"></i> Camera Feed</span>
+      <div class="fps-badge" id="fpsBadge">— FPS</div>
+    </div>
+    <div class="video-wrapper">
+      <img id="videoFeed" src="/video_feed" alt="Live Feed" />
+      <div class="video-overlay" id="videoOverlay">
+        <div class="pause-msg" id="pauseMsg">
+          <i class="fas fa-pause-circle"></i>
+          <p>Detection paused</p>
+          <p class="sub">Press <strong>Start</strong> to begin</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="control-bar">
+      <button class="btn btn-success" id="btnStart" onclick="startDetection()">
+        <i class="fas fa-play"></i> Start
+      </button>
+      <button class="btn btn-danger" id="btnStop" onclick="stopDetection()" disabled>
+        <i class="fas fa-stop"></i> Stop
+      </button>
+      <button class="btn btn-info" id="btnSnap" onclick="takeSnapshot()">
+        <i class="fas fa-camera"></i> Snapshot
+      </button>
+      <button class="btn btn-secondary" id="btnHeatmap" onclick="toggleHeatmap()">
+        <i class="fas fa-fire"></i> Heatmap
+      </button>
+    </div>
+
+    <!-- Confidence quick-slider -->
+    <div class="slider-row">
+      <label for="confSlider"><i class="fas fa-filter"></i> Confidence</label>
+      <input type="range" id="confSlider" min="1" max="99" value="45"
+             oninput="updateConfidence(this.value)" />
+      <span class="slider-val" id="confVal">45%</span>
+    </div>
+  </section>
+
+  <!-- ── STATS PANEL ── -->
+  <section class="card stats-card">
+    <div class="card-header"><i class="fas fa-chart-line"></i> Detection History</div>
+    <canvas id="historyChart" height="200"></canvas>
+
+    <div class="card-header mt-16"><i class="fas fa-chart-pie"></i> Top Classes</div>
+    <canvas id="classChart" height="200"></canvas>
+  </section>
+
+  <!-- ── DETECTIONS LIST ── -->
+  <section class="card detections-card">
+    <div class="card-header">
+      <span><i class="fas fa-list"></i> Current Detections</span>
+      <span class="count-badge" id="detCount">0</span>
+    </div>
+    <div class="detections-list" id="detectionsList">
+      <div class="empty-msg">No detections yet</div>
+    </div>
+  </section>
+
+  <!-- ── CLASS FILTER ── -->
+  <section class="card filter-card">
+    <div class="card-header"><i class="fas fa-tags"></i> Class Filter</div>
+    <p class="hint-text">Select classes to detect (empty = all&nbsp;80 classes)</p>
+    <div class="class-grid" id="classGrid">
+      {% for cls in class_names %}
+      <label class="class-chip">
+        <input type="checkbox" value="{{ loop.index0 }}" onchange="applyClassFilter()" />
+        {{ cls }}
+      </label>
+      {% endfor %}
+    </div>
+    <div class="filter-btns">
+      <button class="btn btn-sm btn-secondary" onclick="selectAllClasses()">All</button>
+      <button class="btn btn-sm btn-secondary" onclick="clearAllClasses()">None</button>
+    </div>
+  </section>
+
+</div><!-- /dashboard-grid -->
+
+<!-- Snapshot toast -->
+<div class="toast" id="toast"></div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+// -----------------------------------------------------------------------
+// Chart setup
+// -----------------------------------------------------------------------
+const histCtx = document.getElementById('historyChart').getContext('2d');
+const histChart = new Chart(histCtx, {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [{
+      label: 'Objects / frame',
+      data: [],
+      borderColor: '#00ffb2',
+      backgroundColor: 'rgba(0,255,178,0.08)',
+      borderWidth: 2,
+      pointRadius: 0,
+      tension: 0.4,
+      fill: true,
+    }]
+  },
+  options: {
+    animation: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { display: false },
+      y: {
+        beginAtZero: true,
+        grid: { color: 'rgba(255,255,255,0.06)' },
+        ticks: { color: '#aaa', stepSize: 1 }
+      }
+    }
+  }
+});
+
+const clsCtx = document.getElementById('classChart').getContext('2d');
+const clsChart = new Chart(clsCtx, {
+  type: 'doughnut',
+  data: {
+    labels: [],
+    datasets: [{
+      data: [],
+      backgroundColor: [
+        '#00ffb2','#ff6b6b','#ffd93d','#6bcbff',
+        '#c084fc','#f97316','#22d3ee','#a3e635',
+      ],
+      borderWidth: 0,
+    }]
+  },
+  options: {
+    cutout: '60%',
+    plugins: {
+      legend: {
+        position: 'right',
+        labels: { color: '#ccc', boxWidth: 12, font: { size: 11 } }
+      }
+    }
+  }
+});
+
+// -----------------------------------------------------------------------
+// Poll /api/status every 800 ms
+// -----------------------------------------------------------------------
+let pollTimer = null;
+function startPoll() {
+  if (pollTimer) return;
+  pollTimer = setInterval(fetchStatus, 800);
+}
+function stopPoll() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+async function fetchStatus() {
+  try {
+    const r = await fetch('/api/status');
+    if (!r.ok) return;
+    const d = await r.json();
+
+    // Nav status
+    setGlobalStatus(d.active);
+
+    // Hero strip
+    document.getElementById('hFrames').textContent = d.frame_count.toLocaleString();
+    document.getElementById('hTotal').textContent  = d.total_detections.toLocaleString();
+    document.getElementById('hUptime').textContent = formatUptime(d.uptime);
+    document.getElementById('fpsBadge').textContent = d.fps.toFixed(1) + ' FPS';
+
+    // Pause overlay
+    document.getElementById('pauseMsg').style.display = d.active ? 'none' : '';
+
+    // History chart
+    if (d.history && d.history.length > 0) {
+      histChart.data.labels  = d.history.map(h => h.frame);
+      histChart.data.datasets[0].data = d.history.map(h => h.count);
+      histChart.update('none');
+    }
+
+    // Class chart
+    const cc = d.class_counts || {};
+    const sorted = Object.entries(cc).sort((a,b) => b[1]-a[1]).slice(0,8);
+    clsChart.data.labels = sorted.map(e => e[0]);
+    clsChart.data.datasets[0].data = sorted.map(e => e[1]);
+    clsChart.update('none');
+
+    // Detections list
+    renderDetections(d.detections || []);
+
+    // Count badge
+    document.getElementById('detCount').textContent = (d.detections || []).length;
+
+  } catch(e) { /* offline */ }
+}
+
+function renderDetections(items) {
+  const el = document.getElementById('detectionsList');
+  if (!items.length) {
+    el.innerHTML = '<div class="empty-msg">No objects in current frame</div>';
+    return;
+  }
+  el.innerHTML = items.map(d => `
+    <div class="det-item">
+      <span class="det-class">${d.class}</span>
+      ${d.id != null ? `<span class="det-id">#${d.id}</span>` : ''}
+      <span class="det-conf">${(d.confidence*100).toFixed(0)}%</span>
+      <div class="det-bar"><div class="det-bar-fill" style="width:${(d.confidence*100).toFixed(0)}%"></div></div>
+    </div>`).join('');
+}
+
+// -----------------------------------------------------------------------
+// Controls
+// -----------------------------------------------------------------------
+async function startDetection() {
+  await fetch('/api/start', {method:'POST'});
+  document.getElementById('btnStart').disabled = true;
+  document.getElementById('btnStop').disabled  = false;
+  startPoll();
+}
+
+async function stopDetection() {
+  await fetch('/api/stop', {method:'POST'});
+  document.getElementById('btnStart').disabled = false;
+  document.getElementById('btnStop').disabled  = true;
+}
+
+async function takeSnapshot() {
+  const r = await fetch('/api/snapshot', {method:'POST'});
+  const d = await r.json();
+  if (d.url) showToast(`📸 Snapshot saved — <a href="${d.url}" target="_blank">view</a>`);
+  else showToast('⚠ ' + (d.error || 'Error'));
+}
+
+let heatmapOn = false;
+async function toggleHeatmap() {
+  heatmapOn = !heatmapOn;
+  await fetch('/api/config', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({show_heatmap: heatmapOn})
+  });
+  document.getElementById('btnHeatmap').classList.toggle('active', heatmapOn);
+  showToast(heatmapOn ? '🔥 Heatmap ON' : 'Heatmap OFF');
+}
+
+function updateConfidence(val) {
+  document.getElementById('confVal').textContent = val + '%';
+  fetch('/api/config', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({confidence: val/100})
+  });
+}
+
+function applyClassFilter() {
+  const checked = [...document.querySelectorAll('#classGrid input:checked')].map(el => +el.value);
+  fetch('/api/config', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({classes: checked.length ? checked : null})
+  });
+}
+
+function selectAllClasses() {
+  document.querySelectorAll('#classGrid input').forEach(cb => { cb.checked = false; });
+  applyClassFilter();
+}
+function clearAllClasses() {
+  document.querySelectorAll('#classGrid input').forEach(cb => { cb.checked = false; });
+  applyClassFilter();
+}
+
+// -----------------------------------------------------------------------
+// Helpers
+// -----------------------------------------------------------------------
+function formatUptime(s) {
+  const m = Math.floor(s/60), sec = Math.floor(s%60);
+  return m > 0 ? `${m}m ${sec}s` : `${sec}s`;
+}
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.innerHTML = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 3500);
+}
+
+// Start polling immediately on page load
+startPoll();
+</script>
+{% endblock %}
